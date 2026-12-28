@@ -1,6 +1,7 @@
 // 插件页面（弹窗、设置页）用的 wasm 封装：读写配置文档。配置以桌面版的格式（导出配置的 .ron 文本）
-// 存在 chrome.storage.local 的 `config` 里；background.js 看到它变了就发给正在处理的标签页。
+// 存在 api.storage.local 的 `config` 里。Chromium 后台和 Firefox 内容脚本会监听配置变化。
 
+export const api = globalThis.browser ?? chrome;
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
@@ -59,9 +60,9 @@ export async function loadAsmr() {
   };
 }
 
-/** 从 chrome.storage 读出配置放进文档；没有存过就用默认值。返回存着的文本（没有时为空串）。 */
+/** 从 api.storage 读出配置放进文档；没有存过就用默认值。返回存着的文本（没有时为空串）。 */
 export async function loadStored(asmr) {
-  const { config } = await chrome.storage.local.get('config');
+  const { config } = await api.storage.local.get('config');
   if (typeof config === 'string' && config) {
     try {
       asmr.load(config);
@@ -73,9 +74,9 @@ export async function loadStored(asmr) {
   return '';
 }
 
-/** 把文档存回 chrome.storage。返回 { text, done }：text 是存进去的文本（立即可用，
+/** 把文档存回 api.storage。返回 { text, done }：text 是存进去的文本（立即可用，
  * 好让调用方在 storage.onChanged 回来之前认出这是自己存的），done 在存完时完成。 */
 export function saveStored(asmr) {
   const text = asmr.text();
-  return { text, done: chrome.storage.local.set({ config: text }) };
+  return { text, done: api.storage.local.set({ config: text }) };
 }

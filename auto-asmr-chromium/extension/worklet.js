@@ -1,10 +1,10 @@
 // AudioWorklet（音频线程）：每个被处理的标签页一个 AsmrProcessor，立体声进、双耳声出。
 //
-// - 同一个 AudioContext 里的处理器共用一个 wasm 实例（数据表只解开一次）。wasm 模块由 offscreen.js 在主线程编译好，
-//   经 processorOptions 传进来，这里同步实例化。
-// - 配置：offscreen.js 把配置文件的 UTF-8 字节和一个递增的编号（gen）发过来；同一个编号只应用一次。
+// - 同一个 AudioContext 里的处理器共用一个 wasm 实例（数据表只解开一次）。Chromium 传入编译好的模块，Firefox 传入字节，
+//   都经 processorOptions 传进来，在这里同步实例化。
+// - 配置：主线程把配置文件的 UTF-8 字节和一个递增的编号（gen）发过来；同一个编号只应用一次。
 //   生成引擎配置在音频线程上做，改参数的那一下可能卡一小下（见 doc/chromium.md）。
-// - 出错不影响网页的声音：wasm 里出错（panic）后，所有处理器改成直通，原因报给 offscreen.js；
+// - 出错不影响网页的声音：wasm 里出错（panic）后，所有处理器改成直通，原因报给主线程；
 //   之后新开始处理的标签页会换一个新的 wasm 实例。
 
 let W = null; // 当前 wasm 实例的导出
@@ -14,6 +14,8 @@ let appliedGen = -1;
 
 function setup(module) {
   if (W && !broken) return;
+  // Firefox 内容脚本传入原始字节，在音频线程编译一次，后续开关复用同一个实例。
+  if (module instanceof ArrayBuffer) module = new WebAssembly.Module(module);
   W = new WebAssembly.Instance(module, {}).exports;
   inst += 1;
   broken = false;

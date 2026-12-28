@@ -349,27 +349,35 @@ jobs:
         run: |
           python3 - <<'EOF'
           import json, zipfile
-          z = zipfile.ZipFile("dist/auto-asmr-chromium.zip")
-          names = set(z.namelist())
-          manifest = json.loads(z.read("manifest.json"))
-          assert z.read("asmr.wasm")[:4] == b"\0asm", "asmr.wasm 不是 wasm 文件"
-          refs = [manifest["background"]["service_worker"], manifest["action"]["default_popup"], manifest["options_ui"]["page"]]
-          refs += list(manifest["icons"].values()) + list(manifest["action"]["default_icon"].values())
-          missing = [r for r in refs if r not in names]
-          assert not missing, f"包里缺少：{missing}"
-          print(f"{len(names)} 个文件，版本 {manifest['version']}，asmr.wasm {z.getinfo('asmr.wasm').file_size / 1e6:.1f} MB")
+          with open("extension/manifest.json", encoding="utf-8") as f:
+              version = json.load(f)["version"]
+          for browser in ("chromium", "firefox"):
+              z = zipfile.ZipFile(f"dist/auto-asmr-{browser}.zip")
+              names = set(z.namelist())
+              manifest = json.loads(z.read("manifest.json"))
+              assert z.read("asmr.wasm")[:4] == b"\0asm", "asmr.wasm 不是 wasm 文件"
+              refs = ["worklet.js", manifest["action"]["default_popup"], manifest["options_ui"]["page"]]
+              refs += list(manifest["icons"].values()) + list(manifest["action"]["default_icon"].values())
+              if browser == "firefox":
+                  refs += manifest["background"]["scripts"] + ["media.js"]
+              else:
+                  refs.append(manifest["background"]["service_worker"])
+              assert manifest["version"] == version
+              missing = [r for r in refs if r not in names]
+              assert not missing, f"包里缺少：{missing}"
+              print(f"{browser}: {len(names)} 个文件，版本 {manifest['version']}，asmr.wasm {z.getinfo('asmr.wasm').file_size / 1e6:.1f} MB")
           EOF
 
       - name: Package release
         run: |
           mkdir -p ../dist
-          cp dist/auto-asmr-chromium.zip ../dist/auto-asmr-chromium.zip
+          cp dist/auto-asmr-{chromium,firefox}.zip ../dist/
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: auto-asmr-chromium
-          path: dist/auto-asmr-chromium.zip
+          path: dist/auto-asmr-*.zip
           if-no-files-found: error
 
   release:
@@ -388,7 +396,7 @@ jobs:
 
       - name: Generate checksums for all platforms
         working-directory: dist
-        run: sha256sum auto-asmr.exe auto-asmr-windows-x64.zip auto-asmr-linux-x64.tar.gz auto-asmr-android.apk auto-asmr-chromium.zip > SHA256SUMS.txt
+        run: sha256sum auto-asmr.exe auto-asmr-windows-x64.zip auto-asmr-linux-x64.tar.gz auto-asmr-android.apk auto-asmr-chromium.zip auto-asmr-firefox.zip > SHA256SUMS.txt
 
       - name: Publish Windows, Linux, Android and browser extension packages
         uses: softprops/action-gh-release@v2
@@ -401,4 +409,5 @@ jobs:
             dist/auto-asmr-linux-x64.tar.gz
             dist/auto-asmr-android.apk
             dist/auto-asmr-chromium.zip
+            dist/auto-asmr-firefox.zip
             dist/SHA256SUMS.txt

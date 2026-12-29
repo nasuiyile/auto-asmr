@@ -1,8 +1,8 @@
 // 设置页：全部效果参数（按 schema.js 生成）、风格、效果 / 原声、配置文件的导入导出。
-// 改动先写进 wasm 里的配置文档（换算、风格都由 Rust 端的 Params 方法完成），再存进 chrome.storage，
-// background.js 把它发给正在处理的标签页。
+// 改动先写进 wasm 里的配置文档（换算、风格都由 Rust 端的 Params 方法完成），再存进 api.storage，
+// 正在处理的标签页会同步更新。
 
-import { loadAsmr, loadStored, saveStored } from './asmr.js';
+import { api, loadAsmr, loadStored, saveStored } from './asmr.js';
 import { GROUPS } from './schema.js';
 
 const asmr = await loadAsmr();
@@ -321,7 +321,7 @@ $('reset').addEventListener('click', () => {
 });
 
 // 弹窗那边改了：重新读一遍
-chrome.storage.onChanged.addListener((changes, area) => {
+api.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local' || !changes.config) return;
   const text = changes.config.newValue || '';
   if (text === lastText) return;

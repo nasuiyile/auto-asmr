@@ -1,12 +1,22 @@
-# 浏览器插件（Chrome / Edge）
+# 浏览器插件（Chrome / Edge / Firefox）
 
 代码目录：仓库根目录的 [`auto-asmr-chromium/`](../auto-asmr-chromium/)。插件把某个标签页里的声音截下来，用和桌面版同一份 Rust 引擎（编译成 WebAssembly）实时处理成双耳 ASMR 效果，再播放出来，类似桌面版的实时（主播）模式，只是输入从麦克风换成了网页。配置文件和桌面版、安卓版通用。
 
-支持 Chrome 116 及以上和其它 Chromium 内核的浏览器（Edge 等）。Firefox 没有标签页采集接口（`chrome.tabCapture`），不支持。
+支持 Chrome 116 及以上和其它 Chromium 内核的浏览器（Edge 等）。Firefox 桌面版使用[单独的安装包](#firefox-版)，只能处理网页里允许访问的音视频。下文的标签页采集流程和延时数据适用于 Chromium 版。
 
 弹窗和设置页共用[人声风格](effects.md#当前人声预设与参考录音对照)。更新后重新选择「KU100 实录」或「贴耳加强」，已保存的配置就会采用该风格的新数值。
 
 「输出增益」只调标签页的主音频，监听原声时也生效。背景音、自动呼吸音和自动掏耳用各自的「音量」调节。混合后仍有峰值保护。
+
+## Firefox 版
+
+1. 从 GitHub Release 下载 `auto-asmr-firefox.zip`。自己构建时，在 `auto-asmr-chromium/` 下运行 `./build.sh --zip`，两个版本的压缩包都在 `dist/` 里。打包需要 Python 3 和 zip。
+2. 在 Firefox 140 或更高版本的桌面浏览器中打开 `about:debugging#/runtime/this-firefox`，点「临时载入附加组件」，选择 `auto-asmr-firefox.zip`。这个包未经签名，重启 Firefox 后要重新加载。
+3. 在 HTTPS 网页或 localhost 播放音视频，点插件图标或按 `Alt+Shift+A` 开始。弹窗里可以切换风格、打开设置页和查看声源位置。关闭开关或再按一次快捷键恢复原声。刷新或跳转到新页面后需要重新开启。
+
+Firefox 没有 `chrome.tabCapture`。点击图标或按快捷键后，插件才用 `activeTab` 权限在当前页面运行 `firefox/media.js`。它把页面里的 `<audio>` 和 `<video>` 接到共用的 AudioWorklet 和 WASM 引擎。关闭效果时，播放器通过同一个 AudioContext 播放原声。
+
+可处理同源媒体和通过 CORS 加载的跨域媒体。跨域且未授权的媒体、受保护的内容、嵌套框架里的播放器、网页自行合成的 Web Audio 声音不在处理范围内。播放器已接入网页自己的音频处理器时，插件可能无法接管。已接入的播放器如果换成未授权的跨域音源，浏览器可能会输出静音。遇到这种情况，刷新网页即可解除连接。
 
 ## 状态
 
@@ -30,7 +40,7 @@ cd auto-asmr-chromium && ./build.sh
 
 把引擎编成 `extension/asmr.wasm`（约 17 MB，其中 15.7 MB 是内嵌的 KU100 / 耳廓数据）。然后在 Chrome 打开 `chrome://extensions`，打开右上角「开发者模式」，点「加载已解压的扩展程序」，选 `auto-asmr-chromium/extension/` 目录。改了 Rust 代码要重新 `./build.sh`，再在扩展页点这个插件的「重新加载」。
 
-`./build.sh --zip` 另外打一个 `dist/auto-asmr-chromium.zip`，上传 Chrome 应用商店用。推送 tag 时 GitHub Actions 会自动打这个包（tag 是 `v1.2.3` 这样的数字版本时版本号跟着 tag），放进 GitHub Release；不想自己构建的话，下载它、解压，再按上面「加载已解压的扩展程序」选解压出来的目录。
+`./build.sh --zip` 同时生成 `dist/auto-asmr-chromium.zip` 和 `dist/auto-asmr-firefox.zip`。推送 tag 时 GitHub Actions 会自动打这两个包（tag 是 `v1.2.3` 这样的数字版本时版本号跟着 tag），放进 GitHub Release；不想自己构建的话，下载 Chromium 版、解压，再按上面「加载已解压的扩展程序」选解压出来的目录。
 
 ## 使用
 
@@ -104,6 +114,15 @@ python3 auto-asmr-chromium/tools/serve.py
 - `http://127.0.0.1:8765/tools/offscreen-test.html`（点「开始测试」，10 项）：把 `offscreen.js` 原样放进网页，`chrome.runtime` 和标签页采集换成假的（输入是一段合成人声），在实时 AudioContext 里按插件的顺序发 start → status → config → stop：声源在左右移动、换配置立即生效、停止后通知后台、停止后能再开始。默认不出声（AudioContext 用"无输出设备"），勾上「出声」才接到声卡。
 - `http://127.0.0.1:8765/extension/options.html`、`/extension/popup.html`：插件界面。服务器会自动插入一个假的 `chrome.*`（`tools/chrome-shim.js`，配置存在 localStorage，弹窗的状态是假的），可以直接在普通标签页里改界面、试导入导出。
 
+### Firefox 手动验证
+
+用本地 HTTP 服务器在 localhost 提供一个含有 `<audio controls loop src="test.wav"></audio>` 的页面和同目录的测试音频。临时加载 Firefox 包后，按以下步骤验证：
+
+1. 播放音频，按 `Alt+Shift+A`，确认图标出现 ON，打开弹窗能看到输出电平和声源位置变化。
+2. 在弹窗切换「原声」和「效果」，从设置页修改参数，确认当前页面随之变化。
+3. 停止处理，确认原声继续播放。再次开启，确认没有叠音。刷新页面后，确认角标消失，播放原声。
+4. 在只有文字的网页上点击图标，确认弹窗提示先播放音视频。
+
 ### 端到端（装进 Chrome）
 
 ```bash
@@ -133,6 +152,8 @@ Chrome for Testing 从 [Chrome for Testing](https://googlechromelabs.github.io/c
 | `extension/background.js` | 后台：建 / 关 offscreen 页面、取 streamId、转发消息、配置变化时通知、角标 |
 | `extension/offscreen.html`、`offscreen.js` | 采集标签页、AudioContext、每个标签页一个 AudioWorkletNode、汇总状态 |
 | `extension/worklet.js` | AudioWorklet：共用的 wasm 实例、处理器、配置、出错时直通 |
+| `firefox/package.py` | 从 Chromium 清单生成 Firefox 清单并打包共用文件 |
+| `firefox/firefox.js`、`firefox/media.js` | Firefox 后台、当前网页的音视频接入和开关 |
 | `extension/asmr.js` | 插件页面用的 wasm 封装（配置文档）和存取 `chrome.storage` |
 | `extension/popup.*`、`options.*`、`schema.js`、`style.css` | 弹窗、设置页、设置页的参数表（与桌面版界面对应） |
 | `extension/icons/` | 图标（仓库根目录的 `icon/make_icons.py` 从 `icon/auto-asmr-icon.svg` 生成，三端共用一个图标） |

@@ -1,13 +1,18 @@
 // 弹窗：点插件图标打开弹窗时自动开始处理当前标签页，开关用来停止 / 重新开始；常用的几个设置；实时显示声源的位置。
 
-import { loadAsmr, loadStored, saveStored } from './asmr.js';
+import { api, loadAsmr, loadStored, saveStored } from './asmr.js';
 
 const $ = (id) => document.getElementById(id);
-const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+const [tab] = await api.tabs.query({ active: true, currentWindow: true });
 // 把 popup.html 当成普通标签页打开时（不是弹窗），"当前标签页"就是它自己，不自动开始
-const inTab = chrome.tabs.getCurrent ? !!(await chrome.tabs.getCurrent()) : false;
+const inTab = api.tabs.getCurrent ? !!(await api.tabs.getCurrent()) : false;
 $('tab').textContent = tab ? tab.title || tab.url || '' : '没有标签页';
 $('tab').title = $('tab').textContent;
+
+if (!api.tabCapture) {
+  $('scope').textContent = '处理当前网页的音视频';
+  $('toggle').parentElement.title = 'Firefox 仅处理当前网页可访问的音视频，刷新后需重新开启';
+}
 
 let active = false;
 let busy = false;
@@ -19,10 +24,10 @@ let lastError = '';
 async function start() {
   // 先让后台取 streamId（同 Chrome 官方示例）；后台取不到时在弹窗里取一次再交给它。
   // 两种都要求用户刚点过插件图标（打开这个弹窗就算）。
-  let r = await chrome.runtime.sendMessage({ to: 'bg', type: 'start', tabId: tab.id });
+  let r = await api.runtime.sendMessage({ to: 'bg', type: 'start', tabId: tab.id });
   if (r && r.needStreamId) {
-    const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
-    r = await chrome.runtime.sendMessage({ to: 'bg', type: 'start', tabId: tab.id, streamId });
+    const streamId = await api.tabCapture.getMediaStreamId({ targetTabId: tab.id });
+    r = await api.runtime.sendMessage({ to: 'bg', type: 'start', tabId: tab.id, streamId });
   }
   if (!r || r.ok === false) throw new Error((r && r.error) || '没有回应');
 }
@@ -40,7 +45,7 @@ async function setRunning(on) {
       await start();
       stoppedByUser = false;
     } else {
-      await chrome.runtime.sendMessage({ to: 'bg', type: 'stop', tabId: tab.id });
+      await api.runtime.sendMessage({ to: 'bg', type: 'stop', tabId: tab.id });
       stoppedByUser = true;
     }
   } catch (e) {
@@ -83,7 +88,7 @@ const side = (az) => {
 async function poll() {
   let st;
   try {
-    st = await chrome.runtime.sendMessage({ to: 'bg', type: 'status' });
+    st = await api.runtime.sendMessage({ to: 'bg', type: 'status', tabId: tab?.id });
   } catch {
     return;
   }
@@ -227,7 +232,7 @@ $('pick').addEventListener('change', () => change('pick_level', +$('pick').value
 $('duo-on').addEventListener('click', () => change('duo_ms', state.doc.duo_ms > 0 ? 0 : 80));
 $('duo').addEventListener('change', () => change('duo_ms', +$('duo').value));
 
-chrome.storage.onChanged.addListener((changes, area) => {
+api.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local' || !changes.config) return;
   const text = changes.config.newValue || '';
   if (text === lastText) return;
@@ -242,8 +247,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
   render();
 });
 
-$('options').addEventListener('click', () => chrome.runtime.openOptionsPage());
-chrome.commands.getAll().then((cmds) => {
+$('options').addEventListener('click', () => api.runtime.openOptionsPage());
+api.commands.getAll().then((cmds) => {
   const c = cmds.find((x) => x.name === 'toggle');
   if (c && c.shortcut) $('key').textContent = c.shortcut;
   else if (c) $('key').textContent = '（未设置）';

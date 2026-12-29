@@ -2,7 +2,7 @@
 # 构建浏览器插件：把 Rust 引擎编成 wasm，放进 extension/。之后在 chrome://extensions 里「加载已解压的扩展程序」选 extension/ 目录。
 #
 #   ./build.sh          编译 wasm（release）并复制到 extension/asmr.wasm
-#   ./build.sh --zip    另外打一个 dist/auto-asmr-chromium.zip（上传 Chrome 应用商店用）
+#   ./build.sh --zip    另外打包 Chromium 和 Firefox 插件（需要 zip 和 Python 3）
 #
 # 需要 Rust 和它的 wasm 目标：rustup target add wasm32-unknown-unknown
 set -euo pipefail
@@ -23,4 +23,6 @@ if [ "${1:-}" = "--zip" ]; then
   (cd extension && zip -qr ../dist/auto-asmr-chromium.zip . -x '.*')
   zip -qj dist/auto-asmr-chromium.zip ../LICENSE
   echo "dist/auto-asmr-chromium.zip $(du -h dist/auto-asmr-chromium.zip | cut -f1)"
+  python3 firefox/package.py
+  echo "dist/auto-asmr-firefox.zip $(du -h dist/auto-asmr-firefox.zip | cut -f1)"
 fi

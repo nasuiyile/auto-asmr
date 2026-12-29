@@ -195,7 +195,7 @@ auto-asmr scene --file 场景.json -o 场景.wav
 
 ## 让 AI 调用（`mcp`）
 
-`auto-asmr mcp` 作为 MCP 服务运行，让 AI 客户端调用 `scene`、`convert` 和 `measure`。接法和工具见[让 AI 调用（MCP 服务）](mcp.md)。
+`auto-asmr mcp` 作为 MCP 服务运行，让 AI 客户端调用 `scene`、`convert` 和 `measure`，界面开着时还能调里面正在用的参数。接法和工具见[让 AI 调用（MCP 服务）](mcp.md)。
 
 `scene` 目前只有桌面版命令行。桌面版界面、安卓版、浏览器插件和 Python 版都没有这个功能。合成逻辑在库里（`src/scene.rs`），以后界面或安卓版要加可以直接用。
 

@@ -16,11 +16,13 @@ mod windows_apo;
 mod windows_listen;
 
 use crate::batch;
+use crate::control::Server;
 use crate::dsp::align::Alignment;
 use crate::dsp::balance::{self, BalanceData};
 use crate::live::Dropout;
 use crate::offline::{align_tracks, auto_pick, balance_data, convert_mix, default_mix_output, default_output, load_audio, mix_report_details, report_details, Channel, ConvertOptions, ConvertReport, Duo, MixInput, MixOptions};
 use crate::realtime::{self, DeviceInfo, DeviceList, GlitchWatch, Realtime, RtOptions, GLITCH_RESTARTS};
+use crate::tuning;
 use eframe::egui;
 use egui::{Color32, RichText};
 use std::collections::{HashMap, VecDeque};
@@ -368,6 +370,8 @@ pub struct App {
     dl_stats: Option<(std::time::Instant, download::DirStats)>,
     /// 点了「清理下载目录」，正在等确认。
     dl_confirm_clean: bool,
+    /// AI 通过 MCP 服务查看、调整参数的通道（截图自检时不开；端口占不上、文件写不了时为 None）。
+    control: Option<Server>,
 }
 
 /// 最多同时下载几个链接（再多 B 站容易限速、拒绝），多出来的排队。
@@ -581,6 +585,12 @@ impl App {
             dl_notes: Vec::new(),
             dl_stats: None,
             dl_confirm_clean: false,
+            control: if is_shot {
+                None
+            } else {
+                let ctx = cc.egui_ctx.clone();
+                Server::start(move || ctx.request_repaint()).ok()
+            },
         };
         if is_shot {
             // AUTO_ASMR_SHOT_MIX=1：打开多音频合成（配合 AUTO_ASMR_SHOT_FILES 预先放进的文件）；AUTO_ASMR_SHOT_EN=1：英文界面
@@ -4102,6 +4112,92 @@ impl App {
         }
     }
 
+    /// 按了风格按钮 / 恢复默认之后跟着做的几件事（参数已经换好）：`lufs` 是文件转换的目标响度要换成多少，`music` = 按的是「听歌」。
+    fn after_style(&mut self, lufs: Option<f32>, music: bool) {
+        if let Some(l) = lufs {
+            self.s.file_lufs = l;
+        }
+        // 各风格的默认状态都是一个声音：按风格按钮 / 恢复默认时关掉左右双人（文件转换页和实时页的都关）
+        self.set_duo(0.0);
+        self.set_rt_duo(0.0);
+        // 听歌：几段音频各自固定（一左一右各在一边），不按固定的方位一前一后排开
+        if music {
+            self.set_mix_follow(false);
+        }
+    }
+
+    /// 把设置交给系统里的 Windows APO（麦克风、收听）。
+    #[cfg(windows)]
+    fn sync_apo(&mut self, ctx: &egui::Context) {
+        let capture_settings = self.direct_microphone().then_some(&self.s);
+        self.apo.update_capture_config(ctx, capture_settings, &self.duo_voices);
+        let listen_settings = (self.listening() && !self.virtual_listen.enabled).then_some(&self.s);
+        self.apo.update_render_config(ctx, listen_settings);
+    }
+
+    /// 处理 AI 通过 MCP 服务发来的请求（`get_params` / `set_params`，见 [`crate::control`]、[`crate::tuning`]）。
+    fn poll_control(&mut self) {
+        while let Some(r) = self.control.as_ref().and_then(Server::next) {
+            let args = &r.body["args"];
+            let a = match r.body["op"].as_str() {
+                Some("get") => {
+                    let groups: Vec<&str> = args["groups"].as_array().into_iter().flatten().filter_map(|g| g.as_str()).collect();
+                    tuning::describe(&self.s.params, &groups).map(|text| format!("{}\n{text}", self.control_state()))
+                }
+                Some("set") => self.control_set(args),
+                _ => Err("界面不认识这个请求（程序和 MCP 服务的版本不一样？）".to_string()),
+            };
+            r.answer(a);
+        }
+    }
+
+    /// AI 改参数：和在界面上点、拖一样立刻生效，状态栏说一声改了什么。
+    fn control_set(&mut self, args: &serde_json::Value) -> Result<String, String> {
+        let before = self.s.params.clone();
+        let change = tuning::apply(&before, args)?;
+        self.s.params = change.params.clone();
+        if let Some(name) = &change.style {
+            self.after_style(crate::config::style_file_lufs(&before, name), name == "style_music");
+        }
+        self.sync_params(); // 切到手动摆位时，位置取声源此刻所在的地方
+        let changed = tuning::diff(&before, &self.s.params);
+        if !changed.is_empty() {
+            // 参数表的标签是中文的，英文界面只写键名
+            let first: Vec<&str> = changed.iter().take(3).map(|(key, line)| if self.s.english { *key } else { line }).collect();
+            let more = if changed.len() > 3 { " …" } else { "" };
+            self.status = format!("{}{}{more}", t("AI 调整了参数：", "Parameters changed by AI: "), first.join(t("；", ", ")));
+        }
+        Ok(format!("{}{}", tuning::report(&before, &self.s.params, &change), self.control_state()))
+    }
+
+    /// 界面此刻的状态，写给 AI 看：改了参数现在听不听得到。
+    fn control_state(&self) -> String {
+        let page = if self.listening() {
+            "收听"
+        } else if self.s.tab == Tab::Realtime {
+            "主播模式"
+        } else {
+            "文件转换"
+        };
+        let (live, dry) = if self.rt.is_some() {
+            (Some(if self.rt_background { "正在试听背景音" } else if self.rt_preview { "正在试听文件" } else if self.listening() { "正在收听" } else { "正在处理麦克风" }), if self.rt_preview { self.s.file_dry } else { !self.listening() && !self.rt_background && self.s.dry })
+        } else if self.capture_has_pose() {
+            (Some("正在处理麦克风"), false)
+        } else if self.listen_has_pose() {
+            (Some("正在收听"), false)
+        } else {
+            (None, false)
+        };
+        let mut s = format!("界面：{page}页，{}", live.unwrap_or("没有在播放（改动会记着，开始之后才听得到）"));
+        if dry {
+            s += "；监听的是原声，效果听不到";
+        }
+        if self.mix_view() && !self.s.mix_follow {
+            s += "；几个声音各自固定，「左右移动」那一组不起作用";
+        }
+        s
+    }
+
     /// 每帧的后台事务：试听解码完成、转换完成、设备出错。
     fn poll(&mut self, ctx: &egui::Context) {
         ENGLISH.store(self.s.english, Ordering::Relaxed);
@@ -4323,6 +4419,17 @@ impl eframe::App for App {
         }
     }
 
+    /// 每帧画界面之前；窗口最小化、被挡住时不画界面，但有 AI 的请求时也会走到这里。
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_control();
+        #[cfg(windows)]
+        if ctx.input(|i| i.viewport().visible()) == Some(false) {
+            self.sync_apo(ctx);
+        }
+        #[cfg(not(windows))]
+        let _ = ctx;
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         #[cfg(windows)]
@@ -4430,16 +4537,7 @@ impl eframe::App for App {
                     });
                 });
                 if let Some((l, music)) = style_lufs {
-                    if let Some(l) = l {
-                        self.s.file_lufs = l;
-                    }
-                    // 各风格的默认状态都是一个声音：按风格按钮 / 恢复默认时关掉左右双人（文件转换页和实时页的都关）
-                    self.set_duo(0.0);
-                    self.set_rt_duo(0.0);
-                    // 听歌：几段音频各自固定（一左一右各在一边），不按固定的方位一前一后排开
-                    if music {
-                        self.set_mix_follow(false);
-                    }
+                    self.after_style(l, music);
                 }
             });
         });
@@ -4492,10 +4590,7 @@ impl eframe::App for App {
         {
             let visible = ctx.input(|input| input.viewport().minimized != Some(true));
             self.apo.update_capture_monitor(&ctx, self.direct_microphone() && visible);
-            let capture_settings = self.direct_microphone().then_some(&self.s);
-            self.apo.update_capture_config(&ctx, capture_settings, &self.duo_voices);
-            let listen_settings = (self.listening() && !self.virtual_listen.enabled).then_some(&self.s);
-            self.apo.update_render_config(&ctx, listen_settings);
+            self.sync_apo(&ctx);
             self.update_listen_keepalive();
         }
 
@@ -4538,6 +4633,7 @@ impl eframe::App for App {
 
     /// 关闭窗口时还在转换：取消，等工作线程收尾（删掉临时文件和写了一半的输出），最多等 3 秒。
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.control = None; // 不再接 AI 的请求，删掉记着端口的文件
         self.stop();
         // 还在下载：结束 yt-dlp / curl，别留下后台进程
         for r in &self.dl_runs {

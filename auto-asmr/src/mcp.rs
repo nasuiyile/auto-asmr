@@ -1,9 +1,11 @@
 //! MCP 服务（`auto-asmr mcp`）：通过标准输入输出说 JSON-RPC（一行一条），让 AI 客户端（Claude 桌面版、Claude Code 等）
 //! 调用本程序生成和处理音频。
 //!
-//! 每个工具只是把参数翻成命令行，再用同一个程序跑一遍子命令（`scene`、`convert`、`measure`），把它打印的说明原样交回去：
-//! 选项、预设、范围都只有命令行这一份，不会和命令行对不上；子命令往标准输出打印的东西也不会混进协议里。
+//! 生成、转换、测量的工具只是把参数翻成命令行，再用同一个程序跑一遍子命令（`scene`、`convert`、`measure`），把它打印的
+//! 说明原样交回去：选项、预设、范围都只有命令行这一份，不会和命令行对不上；子命令往标准输出打印的东西也不会混进协议里。
+//! 调参数的两个工具（`get_params`、`set_params`）转给开着的界面处理（`control.rs`、`tuning.rs`）。
 
+use crate::tuning;
 use serde_json::{json, Map, Value};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -14,7 +16,9 @@ const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-
 
 const INSTRUCTIONS: &str = "auto-asmr：KU100 双耳 ASMR 音频的生成与处理（纯 CPU，输出 48 kHz 双声道 WAV，戴耳机听）。\
 不要人声、只要雨声 / 呼吸 / 喘息 / 掏耳朵这些声音时用 generate_scene；处理一段已有的人声录音（贴耳、走位、加雨声或呼吸音）用 convert_audio。\
-各选项的含义、范围和预设先用 list_options 查。生成之后用 measure_audio 量一下：每段在哪只耳朵、有多响，和要求对一对，不对就改参数再生成。";
+各选项的含义、范围和预设先用 list_options 查。生成之后用 measure_audio 量一下：每段在哪只耳朵、有多响，和要求对一对，不对就改参数再生成。\
+用户正开着 auto-asmr 的界面（直播、收听、试听），要你把声音调成某种感觉时，先用 get_params 看现在的参数，再用 set_params 改，马上生效。\
+你听不到声音：一次少改几项，说清楚改了什么，听感问用户；不满意就按返回的旧值改回去。";
 
 fn tools() -> Value {
     json!([
@@ -69,8 +73,44 @@ options 的键是 `auto-asmr convert` 的选项名（不带 --）：值为 true 
                 "required": ["path"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "get_params",
+            "description": "看开着的 auto-asmr 界面里正在用的效果参数：现在在哪一页、有没有在播放，当前风格，全部预设，以及每个参数的键、当前值、范围和标签（现在不起作用的会注明）。\
+groups 写几组的编号时只列这几组，每一项带上说明（调大调小听起来怎样）。调参数之前先看一遍。界面没开着时报错。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "groups": { "type": "array", "items": { "type": "string", "enum": tuning::group_ids() }, "description": "只看这几组，带说明；不写就列出全部" }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "set_params",
+            "description": "改开着的 auto-asmr 界面里正在用的效果参数，马上生效（正在直播、收听、试听时立刻听得到），界面上的滑块跟着动。\
+style / bg / blow / pick 按预设按钮，params 改单项；一起写时预设先生效，params 再覆盖。没写的不动；有一处写得不对就整个不改。\
+按 style（含 reset）会重设风格管的那些参数，自己调过的会丢，还会关掉左右双人；只想微调时不要写它。返回每一项的旧值和新值，可以照着改回去。\
+例：{\"params\":{\"ear_cm\":1.2,\"isolation_db\":20}}；{\"bg\":\"rain-night\",\"params\":{\"bg_level\":40}}",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "style": preset("风格；reset 把全部参数恢复默认，背景音、呼吸音、自动掏耳也关掉", "style"),
+                    "bg": preset("背景音（雨声）", "bg"),
+                    "blow": preset("自动生成的呼吸音", "blow"),
+                    "pick": preset("自动掏耳", "pick"),
+                    "params": { "type": "object", "description": "单项参数：键和范围用 get_params 看，如 {\"ear_cm\": 1.2, \"mode\": \"Random\", \"room\": true}" }
+                },
+                "minProperties": 1,
+                "additionalProperties": false
+            }
         }
     ])
+}
+
+/// 一类预设的参数说明（取值和标签来自参数表）。
+fn preset(what: &str, kind: &str) -> Value {
+    json!({ "type": "string", "enum": tuning::preset_names(kind), "description": format!("{what}：{}", tuning::preset_text(kind)) })
 }
 
 /// 跑 MCP 服务直到标准输入关闭。返回进程退出码。
@@ -213,7 +253,17 @@ fn call(name: &str, a: &Value) -> Result<(String, bool), Bad> {
                 Err(e) => (e, true),
             })
         }
+        "get_params" => Ok(ask_window("get", a)),
+        "set_params" => Ok(ask_window("set", a)),
         _ => Err(Bad::Unknown),
+    }
+}
+
+/// 交给开着的界面处理。
+fn ask_window(op: &str, args: &Value) -> (String, bool) {
+    match crate::control::ask(json!({ "op": op, "args": args })) {
+        Ok(t) => (t, false),
+        Err(e) => (e, true),
     }
 }
 
@@ -337,7 +387,7 @@ mod tests {
         json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string()
     }
 
-    /// 握手：认得的版本照用，不认得的给最新的；通知不回；列出四个工具；不认识的方法和工具报错。
+    /// 握手：认得的版本照用，不认得的给最新的；通知不回；列出六个工具；不认识的方法和工具报错。
     #[test]
     fn handshake_and_tool_list() {
         let r = handle_line(&req(1, "initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "t", "version": "0" } }))).unwrap();
@@ -348,7 +398,10 @@ mod tests {
         assert!(handle_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none());
         let r = handle_line(&req(3, "tools/list", json!({}))).unwrap();
         let names: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["list_options", "generate_scene", "convert_audio", "measure_audio"]);
+        assert_eq!(names, ["list_options", "generate_scene", "convert_audio", "measure_audio", "get_params", "set_params"]);
+        // 预设的取值从参数表来，加了新预设这里自动有
+        let set = &r["result"]["tools"][5]["inputSchema"]["properties"];
+        assert!(set["style"]["enum"].as_array().unwrap().contains(&json!("reset")) && set["blow"]["description"].as_str().unwrap().contains("pillow = 枕边呼吸"));
         assert_eq!(handle_line(&req(4, "nope", json!({}))).unwrap()["error"]["code"], -32601);
         assert_eq!(handle_line(&req(5, "tools/call", json!({ "name": "nope" }))).unwrap()["error"]["code"], -32602);
         assert_eq!(handle_line("{oops").unwrap()["error"]["code"], -32700);

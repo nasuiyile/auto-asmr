@@ -2,9 +2,11 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod cli;
+mod control;
 mod gui;
 mod mcp;
 mod realtime;
+mod tuning;
 
 // 信号处理、设置文件格式、实时处理核心、文件转换在库里（src/lib.rs），这里引进来，其余模块照旧用 `crate::dsp::…` 等
 use auto_asmr::{batch, config, dsp, live, offline, scene, spsc};

@@ -28,7 +28,7 @@ pub const HELP: &str = "auto-asmr —— KU100 双耳 ASMR 空间化（纯 CPU�
                                      不要人声，把雨声、呼吸音、掏耳叠成一段：--at 开始新的一段，后面的呼吸音 / 掏耳选项
                                      从这里生效（没写的那一种接着上一段），背景音贯穿全程；--file 场景.json 从文件读
   auto-asmr measure <WAV> [--window 秒]   量一个 WAV：时长、响度、峰值、左右耳电平，按段列出（默认每 10 秒）
-  auto-asmr mcp                      作为 MCP 服务运行（stdio），让 AI 调用生成、转换和测量，见 doc/mcp.md
+  auto-asmr mcp                      作为 MCP 服务运行（stdio），让 AI 调用生成、转换和测量，调界面里正在用的参数，见 doc/mcp.md
   auto-asmr devices                  列出本机的音频输入 / 输出设备
   auto-asmr bench                    测试处理速度
 
@@ -199,7 +199,7 @@ convert 的选项（括号里是默认值）：
 ";
 
 /// `--bg` 的预设：rain-night（雨夜）或 off。
-fn parse_bg_preset(p: Params, v: Option<&str>) -> Result<Params, String> {
+pub fn parse_bg_preset(p: Params, v: Option<&str>) -> Result<Params, String> {
     match v {
         Some("rain-night") | Some("雨夜") | Some("rain") => Ok(p.bg_rain_night()),
         Some("off") | Some("关") => Ok(Params { bg_level: 0.0, ..p }),
@@ -208,7 +208,7 @@ fn parse_bg_preset(p: Params, v: Option<&str>) -> Result<Params, String> {
 }
 
 /// `--blow` 的预设：hot、soft、pillow、pant、ear、nose 或 off。
-fn parse_blow_preset(p: Params, v: Option<&str>) -> Result<Params, String> {
+pub fn parse_blow_preset(p: Params, v: Option<&str>) -> Result<Params, String> {
     match v {
         Some("pillow") | Some("枕边呼吸") | Some("breath") => Ok(p.blow_pillow()),
         Some("pant") | Some("急促喘息") => Ok(p.blow_pant()),
@@ -236,7 +236,7 @@ fn parse_blow_timbre(v: Option<&String>) -> Result<BlowTimbre, String> {
 }
 
 /// `--pick` 的预设：swab（棉签掏耳）、scoop（挖耳勺）、finger（手指揉耳）、puff（绒毛棒）或 off。
-fn parse_pick_preset(p: Params, v: Option<&str>) -> Result<Params, String> {
+pub fn parse_pick_preset(p: Params, v: Option<&str>) -> Result<Params, String> {
     match v {
         Some("swab") | Some("棉签") | Some("棉签掏耳") => Ok(p.pick_swab()),
         Some("scoop") | Some("挖耳勺") => Ok(p.pick_scoop()),
